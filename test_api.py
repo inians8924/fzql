@@ -1,33 +1,42 @@
-import dashscope
-from dashscope import Generation
+import os
+from types import SimpleNamespace
+from unittest.mock import patch
+from streamlit.testing.v1 import AppTest
 
-# 设置API Key
-dashscope.api_key = "sk-74375db1e2554097bb3bb990275fb618"
+os.environ["APP_ACCESS_PASSWORD"] = "test-only-password-123"
+os.environ["DASHSCOPE_API_KEY"] = "test-placeholder"
+calls = []
 
-try:
-    response = Generation.call(
-        model="qwen-max",
-        messages=[{"role": "user", "content": "你好"}]
-    )
-    
-    print("响应类型:", type(response))
-    print("响应内容:", response)
-    print("\n状态码:", getattr(response, 'status_code', '无'))
-    
-    # 尝试解析响应
-    if hasattr(response, 'output'):
-        print("\noutput:", response.output)
-        if hasattr(response.output, 'choices'):
-            print("choices:", response.output.choices)
-            if response.output.choices:
-                choice = response.output.choices[0]
-                print("choice:", choice)
-                if hasattr(choice, 'message'):
-                    print("message:", choice.message)
-                    if hasattr(choice.message, 'content'):
-                        print("content:", choice.message.content)
+def model_reply(**kwargs):
+    calls.append(kwargs)
+    content = "60" if kwargs["max_tokens"] == 12 else "测试结果：研报观点。"
+    return SimpleNamespace(status_code=200, output=SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+    ))
 
-except Exception as e:
-    print("错误:", str(e))
-    import traceback
-    traceback.print_exc()
+with patch("dashscope.Generation.call", side_effect=model_reply):
+    app = AppTest.from_file("app.py")
+    app.run()
+    assert not app.exception, str(app.exception)
+    assert len(app.chat_input) == 0
+    assert not calls
+    app.text_input[0].set_value("wrong").run()
+    app.button[0].click().run()
+    assert any("不正确" in e.value for e in app.error)
+    assert not calls
+    app.text_input[0].set_value(os.environ["APP_ACCESS_PASSWORD"]).run()
+    app.button[0].click().run()
+    assert not app.exception, str(app.exception)
+    assert len(app.chat_input) == 1
+    app.chat_input[0].set_value("测试金融研报").run()
+    assert not app.exception, str(app.exception)
+    assert len(calls) == 2, len(calls)
+    assert calls[0]["api_key"] == "test-placeholder"
+    assert len(app.chat_message) == 2
+    assert app.metric[0].value == "60%"
+    logout = next(b for b in app.button if b.label == "退出登录")
+    logout.click().run()
+    assert not app.exception, str(app.exception)
+    assert len(app.chat_input) == 0
+    assert len(calls) == 2
+print("PASS: password gate, wrong password rejection, model mock, sentiment, logout")
