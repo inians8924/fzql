@@ -8,7 +8,7 @@ from collections import deque
 from datetime import datetime, timezone
 
 import streamlit as st
-from dashscope import Generation
+import requests
 from PyPDF2 import PdfReader
 
 PRIMARY_COLOR = "#0a1628"
@@ -20,6 +20,8 @@ MAX_DOC_CHARS = 24000
 MAX_PROMPT_CHARS = 4000
 MAX_HISTORY_CHARS = 12000
 MAX_OUTPUT_TOKENS = 1200
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+DEEPSEEK_MODEL = "deepseek-flash"
 DAILY_CALL_LIMIT = 60
 MINUTE_CALL_LIMIT = 6
 SESSION_QUESTION_LIMIT = 15
@@ -78,7 +80,7 @@ def credential_fingerprint(password):
 
 def require_access():
     password = config("APP_ACCESS_PASSWORD")
-    api_key = config("DASHSCOPE_API_KEY")
+    api_key = config("DEEPSEEK_API_KEY")
     if not password or len(password) < 16 or not api_key:
         st.error("应用尚未完成安全配置。请联系管理员配置访问密码（至少16位）与模型密钥。")
         st.stop()
@@ -131,29 +133,31 @@ def release_call():
         state["inflight"] = max(0, state["inflight"] - 1)
 
 
-def call_dashscope(messages, api_key, max_tokens=MAX_OUTPUT_TOKENS):
+def call_deepseek(messages, api_key, max_tokens=MAX_OUTPUT_TOKENS):
     if not reserve_call():
         return None, "已达到调用限额或服务繁忙，请稍后再试。"
     try:
-        result = Generation.call(
-            api_key=api_key,
-            model="qwen-max",
-            messages=messages,
-            result_format="message",
-            max_tokens=max_tokens,
-            temperature=0.7,
+        result = requests.post(
+            DEEPSEEK_URL,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": DEEPSEEK_MODEL,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": 0.7,
+                "thinking": {"type": "disabled"},
+                "stream": False,
+            },
+            timeout=(10, 60),
+            allow_redirects=False,
         )
-        if getattr(result, "status_code", None) != 200:
+        if result.status_code != 200:
             return None, "模型服务暂不可用，请管理员检查密钥、余额和模型权限。"
-        output = getattr(result, "output", None)
-        choices = getattr(output, "choices", None)
+        choices = result.json().get("choices", [])
         if choices:
-            content = getattr(choices[0].message, "content", None)
+            content = choices[0].get("message", {}).get("content")
             if content:
                 return str(content), None
-        content = getattr(output, "text", None)
-        if content:
-            return str(content), None
         return None, "模型返回内容为空，请稍后再试。"
     except Exception:
         # Do not expose raw SDK exceptions, headers, credentials or internal paths.
@@ -163,7 +167,7 @@ def call_dashscope(messages, api_key, max_tokens=MAX_OUTPUT_TOKENS):
 
 
 def analyze_sentiment(text, api_key):
-    response, error = call_dashscope(
+    response, error = call_deepseek(
         [{"role": "user", "content": (
             "分析以下金融文本的情绪倾向（0极度看空、50中性、100极度看多）。"
             "只返回0到100的整数。\n文本：\n" + text[:500]
@@ -350,7 +354,7 @@ def main():
         st.session_state.questions += 1
         messages = bounded_messages(prompt.strip())
         with st.status("分析处理中...", expanded=False) as status:
-            reply, error = call_dashscope(messages, api_key)
+            reply, error = call_deepseek(messages, api_key)
             if error:
                 st.error(error)
                 status.update(label="分析未完成", state="error")
